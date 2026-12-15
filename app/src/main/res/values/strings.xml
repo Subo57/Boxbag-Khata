@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">BoxBag Khata</string>
+    <string name="app_subtitle">Offline Transport Box &amp; Bag Register</string>
+    <string name="offline_badge">100% Offline</string>
+    <string name="nav_dashboard">Home</string>
+    <string name="nav_transports">Transport</string>
+    <string name="nav_parties">Parties</string>
+    <string name="nav_register">Register</string>
+    <string name="nav_storage">Storage</string>
+    <string name="action_stock_in">Stock IN</string>
+    <string name="action_stock_out">Stock OUT</string>
+    <string name="cd_store_banner">Organized store with transport boxes and bags</string>
+    <string name="cd_back">Go back</string>
+    <string name="cd_search">Search entries</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_delete">Delete entry</string>
+    <string name="cd_edit">Edit entry</string>
+    <string name="cd_share">Share transport slip</string>
+    <string name="cd_sync_folder">Sync to device folder</string>
+</resources>

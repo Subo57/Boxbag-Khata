@@ -1,0 +1,6 @@
+{
+  "name": "BoxBag Khata",
+  "description": "Offline transport box and bag IN/OUT register with customer ledger and custom device folder storage for Indian businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
