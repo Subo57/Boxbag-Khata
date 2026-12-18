@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.BusinessProfile
+import com.example.data.model.KhataEntryMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -29,6 +30,7 @@ class StorePreferences(private val context: Context) {
         val STORAGE_FOLDER_DISPLAY = stringPreferencesKey("storage_folder_display")
         val AUTO_SYNC = booleanPreferencesKey("auto_sync")
         val LAST_SYNCED_MILLIS = longPreferencesKey("last_synced_millis")
+        val ENTRY_MODE = stringPreferencesKey("entry_mode")
     }
 
     val profileFlow: Flow<BusinessProfile> = context.storePrefsDataStore.data.map { prefs ->
@@ -41,7 +43,8 @@ class StorePreferences(private val context: Context) {
             storageTreeUri = prefs[Keys.STORAGE_TREE_URI] ?: "",
             storageFolderDisplay = prefs[Keys.STORAGE_FOLDER_DISPLAY] ?: "",
             autoSyncToFolder = prefs[Keys.AUTO_SYNC] ?: true,
-            lastSyncedMillis = prefs[Keys.LAST_SYNCED_MILLIS] ?: 0L
+            lastSyncedMillis = prefs[Keys.LAST_SYNCED_MILLIS] ?: 0L,
+            entryMode = KhataEntryMode.fromCode(prefs[Keys.ENTRY_MODE])
         )
     }
 
@@ -87,6 +90,18 @@ class StorePreferences(private val context: Context) {
     suspend fun updateLastSynced(timestampMillis: Long) {
         context.storePrefsDataStore.edit { prefs ->
             prefs[Keys.LAST_SYNCED_MILLIS] = timestampMillis
+        }
+    }
+
+    suspend fun setEntryMode(mode: KhataEntryMode) {
+        context.storePrefsDataStore.edit { prefs ->
+            prefs[Keys.ENTRY_MODE] = mode.code
+        }
+    }
+
+    suspend fun resetAllToDefaults() {
+        context.storePrefsDataStore.edit { prefs ->
+            prefs.clear()
         }
     }
 }

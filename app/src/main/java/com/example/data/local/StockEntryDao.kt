@@ -29,6 +29,18 @@ interface StockEntryDao {
     @Query("DELETE FROM stock_entries WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM stock_entries WHERE timestampMillis >= :fromMillis")
+    suspend fun deleteFromTimestamp(fromMillis: Long): Int
+
     @Query("DELETE FROM stock_entries")
     suspend fun deleteAll()
+
+    @Query("UPDATE stock_entries SET customerName = '', customerPhone = '', customerCity = ''")
+    suspend fun clearPartyDetailsFromEntries()
+
+    @Query("UPDATE stock_entries SET transportName = '', vehicleNumber = '', lrNumber = ''")
+    suspend fun clearTransportDetailsFromEntries()
+
+    @Query("DELETE FROM stock_entries WHERE TRIM(customerName) = '' AND TRIM(transportName) = ''")
+    suspend fun deleteOrphanEntries(): Int
 }

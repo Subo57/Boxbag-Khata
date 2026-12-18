@@ -2,13 +2,20 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.model.BusinessProfile
+import com.example.data.model.FormatAppOptions
+import com.example.data.model.KhataEntryMode
 import com.example.data.model.MovementType
 import com.example.data.model.PartyMonthlySummary
 import com.example.data.model.PartySummary
+import com.example.data.model.ResetPeriod
+import com.example.data.model.ResetPeriodSummary
+import com.example.data.model.SavedParty
+import com.example.data.model.SavedTransporter
 import com.example.data.model.StockEntry
 import com.example.data.model.StoreTotals
 import com.example.data.model.TransporterMonthlySummary
@@ -16,12 +23,21 @@ import com.example.data.model.TransporterSummary
 import com.example.data.preferences.StorePreferences
 import com.example.data.repository.KhataRepository
 import com.example.data.storage.DeviceFolderStorageManager
+import com.example.security.ActivationNetworkClient
+import com.example.security.ActivationVault
+import com.example.security.DeviceInfoCollector
+import com.example.ui.screens.DeviceSecurityUiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 enum class MovementFilter(val label: String) {
@@ -37,12 +53,17 @@ enum class DateRangeFilter(val label: String) {
     LAST_30_DAYS("30 Days")
 }
 
+@Immutable
 data class KhataUiState(
+    val isInitialLoading: Boolean = true,
     val entries: List<StockEntry> = emptyList(),
     val filteredEntries: List<StockEntry> = emptyList(),
     val parties: List<PartySummary> = emptyList(),
     val transporters: List<TransporterSummary> = emptyList(),
+    val rememberedParties: List<SavedParty> = emptyList(),
+    val rememberedTransporters: List<SavedTransporter> = emptyList(),
     val totals: StoreTotals = StoreTotals(),
+    val resetPeriodSummaries: List<ResetPeriodSummary> = emptyList(),
     val profile: BusinessProfile = BusinessProfile(),
     val hasValidFolderPermission: Boolean = false,
     val searchQuery: String = "",
@@ -58,42 +79,251 @@ private data class FilterState(
     val dateRangeFilter: DateRangeFilter = DateRangeFilter.ALL_TIME
 )
 
+private data class DirectorySnapshot(
+    val savedParties: List<SavedParty> = emptyList(),
+    val savedTransporters: List<SavedTransporter> = emptyList()
+)
+
+private data class ComputedCoreState(
+    val entries: List<StockEntry>,
+    val parties: List<PartySummary>,
+    val transporters: List<TransporterSummary>,
+    val rememberedParties: List<SavedParty>,
+    val rememberedTransporters: List<SavedTransporter>,
+    val totals: StoreTotals,
+    val resetPeriodSummaries: List<ResetPeriodSummary>,
+    val profile: BusinessProfile,
+    val hasValidFolderPermission: Boolean
+)
+
 class KhataViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val database = AppDatabase.getInstance(application)
     private val repository: KhataRepository = KhataRepository(
-        dao = AppDatabase.getInstance(application).stockEntryDao(),
+        dao = database.stockEntryDao(),
+        directoryDao = database.directoryDao(),
         preferences = StorePreferences(application),
         storageManager = DeviceFolderStorageManager(application)
     )
+    private val activationVault = ActivationVault(application)
+    private val activationClient = ActivationNetworkClient()
+
+    private val _securityState = MutableStateFlow(
+        DeviceSecurityUiState(
+            isChecking = true,
+            isWebhookConfigured = activationClient.isWebhookConfigured()
+        )
+    )
+    val securityState: StateFlow<DeviceSecurityUiState> = _securityState.asStateFlow()
 
     private val filterFlow = MutableStateFlow(FilterState())
     private val syncingFlow = MutableStateFlow(false)
     private val statusMessageFlow = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<KhataUiState> = combine(
+    init {
+        refreshSecurityState()
+    }
+
+    fun refreshSecurityState() {
+        viewModelScope.launch {
+            val (snapshot, activation) = withContext(Dispatchers.IO) {
+                val salt = activationVault.getOrCreateInstallSalt()
+                val snap = DeviceInfoCollector.collect(getApplication(), salt)
+                val state = activationVault.readState(snap)
+                snap to state
+            }
+            _securityState.update {
+                it.copy(
+                    isChecking = false,
+                    isWebhookConfigured = activationClient.isWebhookConfigured(),
+                    deviceSnapshot = snapshot,
+                    activation = activation
+                )
+            }
+        }
+    }
+
+    fun requestDeviceActivation() {
+        val current = _securityState.value
+        val snapshot = current.deviceSnapshot ?: return
+        if (snapshot.isClonedEnvironment || current.isSendingRequest) return
+
+        viewModelScope.launch {
+            _securityState.update {
+                it.copy(isSendingRequest = true, errorMessage = null, infoMessage = null)
+            }
+            val result = withContext(Dispatchers.IO) {
+                activationClient.sendActivationRequest(snapshot)
+            }
+            result.fold(
+                onSuccess = { requestId ->
+                    withContext(Dispatchers.IO) {
+                        activationVault.savePendingRequest(requestId, System.currentTimeMillis())
+                    }
+                    val refreshed = withContext(Dispatchers.IO) { activationVault.readState(snapshot) }
+                    _securityState.update {
+                        it.copy(
+                            isSendingRequest = false,
+                            activation = refreshed,
+                            infoMessage = "Request submitted ($requestId). Call or WhatsApp Boxbag Khata for your Activation ID and Password."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _securityState.update {
+                        it.copy(
+                            isSendingRequest = false,
+                            errorMessage = err.localizedMessage ?: "Failed to send activation request."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun verifyDeviceActivation(activationId: String, password: String) {
+        val current = _securityState.value
+        val snapshot = current.deviceSnapshot ?: return
+        if (snapshot.isClonedEnvironment || current.isVerifying) return
+
+        val now = System.currentTimeMillis()
+        val lockoutRemaining = current.activation.lockoutUntilMillis - now
+        if (lockoutRemaining > 0L) {
+            val seconds = ((lockoutRemaining + 999L) / 1000L).toInt()
+            _securityState.update {
+                it.copy(errorMessage = "Too many failed attempts. Try again in ${seconds}s.")
+            }
+            return
+        }
+
+        val requestId = current.activation.pendingRequestId
+        viewModelScope.launch {
+            _securityState.update {
+                it.copy(isVerifying = true, errorMessage = null, infoMessage = null)
+            }
+            val result = withContext(Dispatchers.IO) {
+                activationClient.verifyActivation(
+                    snapshot = snapshot,
+                    requestId = requestId,
+                    activationId = activationId,
+                    password = password
+                )
+            }
+            result.fold(
+                onSuccess = {
+                    withContext(Dispatchers.IO) {
+                        activationVault.markActivated(snapshot, activationId.trim())
+                    }
+                    val refreshed = withContext(Dispatchers.IO) { activationVault.readState(snapshot) }
+                    _securityState.update {
+                        it.copy(
+                            isVerifying = false,
+                            activation = refreshed,
+                            infoMessage = "Device verified and hardware-locked to this phone."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val (failedCount, lockoutUntil) = withContext(Dispatchers.IO) {
+                        activationVault.recordFailedAttempt()
+                    }
+                    val refreshed = withContext(Dispatchers.IO) { activationVault.readState(snapshot) }
+                    val msg = if (lockoutUntil > System.currentTimeMillis()) {
+                        "Too many failed attempts. Locked for 30 seconds."
+                    } else {
+                        "${err.localizedMessage ?: "Verification failed."} (Attempt $failedCount of 5)"
+                    }
+                    _securityState.update {
+                        it.copy(
+                            isVerifying = false,
+                            activation = refreshed,
+                            errorMessage = msg
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deactivateDevice() {
+        val snapshot = _securityState.value.deviceSnapshot ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                activationVault.clearActivation()
+            }
+            val refreshed = withContext(Dispatchers.IO) { activationVault.readState(snapshot) }
+            _securityState.update {
+                it.copy(
+                    activation = refreshed,
+                    infoMessage = null,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    private val directoryFlow = combine(
+        repository.savedPartiesFlow,
+        repository.savedTransportersFlow
+    ) { savedParties, savedTransporters ->
+        DirectorySnapshot(savedParties, savedTransporters)
+    }
+
+    // Recompute summaries and check persisted URI access only when DB/preferences change, off the UI thread.
+    private val coreSummaryFlow = combine(
         repository.entriesFlow,
-        repository.profileFlow,
-        filterFlow,
-        syncingFlow,
-        statusMessageFlow
-    ) { entries, profile, filters, isSyncing, statusMsg ->
+        directoryFlow,
+        repository.profileFlow
+    ) { entries, directory, profile ->
         val parties = KhataRepository.computePartySummaries(entries)
         val transporters = KhataRepository.computeTransporterSummaries(entries)
+        val rememberedParties = KhataRepository.mergeRememberedParties(directory.savedParties, entries)
+        val rememberedTransporters = KhataRepository.mergeRememberedTransporters(directory.savedTransporters, entries)
         val totals = computeStoreTotals(entries, parties.size)
-        val filtered = applyFilters(entries, filters)
+        val resetPeriodSummaries = KhataRepository.computeResetPeriodSummaries(entries)
         val folderPermOk = if (profile.hasLinkedFolder) {
             repository.hasValidFolderAccess(profile.storageTreeUri)
         } else {
             false
         }
-        KhataUiState(
+        ComputedCoreState(
             entries = entries,
-            filteredEntries = filtered,
             parties = parties,
             transporters = transporters,
+            rememberedParties = rememberedParties,
+            rememberedTransporters = rememberedTransporters,
             totals = totals,
+            resetPeriodSummaries = resetPeriodSummaries,
             profile = profile,
-            hasValidFolderPermission = folderPermOk,
+            hasValidFolderPermission = folderPermOk
+        )
+    }.flowOn(Dispatchers.Default)
+
+    private val filteredEntriesFlow = combine(
+        repository.entriesFlow,
+        filterFlow
+    ) { entries, filters ->
+        filters to applyFilters(entries, filters)
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<KhataUiState> = combine(
+        coreSummaryFlow,
+        filteredEntriesFlow,
+        syncingFlow,
+        statusMessageFlow
+    ) { core, (filters, filtered), isSyncing, statusMsg ->
+        KhataUiState(
+            isInitialLoading = false,
+            entries = core.entries,
+            filteredEntries = filtered,
+            parties = core.parties,
+            transporters = core.transporters,
+            rememberedParties = core.rememberedParties,
+            rememberedTransporters = core.rememberedTransporters,
+            totals = core.totals,
+            resetPeriodSummaries = core.resetPeriodSummaries,
+            profile = core.profile,
+            hasValidFolderPermission = core.hasValidFolderPermission,
             searchQuery = filters.searchQuery,
             movementFilter = filters.movementFilter,
             dateRangeFilter = filters.dateRangeFilter,
@@ -103,7 +333,7 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = KhataUiState()
+        initialValue = KhataUiState(isInitialLoading = true)
     )
 
     fun setSearchQuery(query: String) {
@@ -126,7 +356,8 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val isEdit = entry.id != 0L
             val syncResult = repository.saveEntry(entry)
-            val baseMsg = if (isEdit) "Entry updated" else "${entry.type.displayLabel} saved for ${entry.customerName}"
+            val targetLabel = entry.customerName.ifBlank { entry.transportName.ifBlank { "Transport" } }
+            val baseMsg = if (isEdit) "Entry updated" else "${entry.type.displayLabel} saved for $targetLabel"
             statusMessageFlow.value = when {
                 syncResult == null -> baseMsg
                 syncResult.success -> "$baseMsg · Synced to folder"
@@ -144,8 +375,9 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val syncResult = repository.saveEntries(entries)
             val first = entries.first()
+            val targetLabel = first.customerName.ifBlank { first.transportName.ifBlank { "Transport" } }
             val baseMsg = if (entries.size == 1) {
-                "${first.type.displayLabel} saved for ${first.customerName}"
+                "${first.type.displayLabel} saved for $targetLabel"
             } else {
                 "Saved ${entries.size} party entries (${first.transportName.ifBlank { first.type.displayLabel }})"
             }
@@ -168,6 +400,17 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resetByPeriod(period: ResetPeriod) {
+        viewModelScope.launch {
+            val (deletedCount, syncResult) = repository.resetByPeriod(period)
+            statusMessageFlow.value = when {
+                deletedCount == 0 -> "No ${period.label.lowercase()} entries to reset"
+                syncResult?.success == true -> "${period.label} reset complete · Cleared $deletedCount entries · Synced"
+                else -> "${period.label} reset complete · Cleared $deletedCount entries"
+            }
+        }
+    }
+
     fun updateBusinessProfile(
         storeName: String,
         businessType: String,
@@ -178,6 +421,57 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.updateBusinessProfile(storeName, businessType, city, boxLabel, bagLabel)
             statusMessageFlow.value = "Business profile saved"
+        }
+    }
+
+    fun setEntryMode(mode: KhataEntryMode) {
+        viewModelScope.launch {
+            repository.setEntryMode(mode)
+            statusMessageFlow.value = "Register mode: ${mode.label}"
+        }
+    }
+
+    fun importDirectoryNames(
+        transportNames: List<String>,
+        parties: List<SavedParty>
+    ) {
+        viewModelScope.launch {
+            val (addedTransports, addedParties) = repository.importDirectoryNames(transportNames, parties)
+            statusMessageFlow.value = when {
+                addedTransports > 0 && addedParties > 0 ->
+                    "Imported $addedTransports transports & $addedParties billing parties"
+                addedTransports > 0 ->
+                    "Imported $addedTransports transport${if (addedTransports == 1) "" else "s"}"
+                addedParties > 0 ->
+                    "Imported $addedParties billing part${if (addedParties == 1) "y" else "ies"}"
+                else ->
+                    "All imported names are already in your directory"
+            }
+        }
+    }
+
+    fun formatAppData(options: FormatAppOptions) {
+        if (!options.hasSelection) return
+        viewModelScope.launch {
+            syncingFlow.value = true
+            val syncResult = repository.formatAppData(options)
+            syncingFlow.value = false
+            val baseMsg = if (options.isAllSelected) {
+                "Formatted all app data"
+            } else {
+                val parts = buildList {
+                    if (options.formatBillingParties) add("Billing Party Names")
+                    if (options.formatTransports) add("Transport Names")
+                    if (options.formatStockEntries) add("Stock Entries")
+                    if (options.formatBusinessSettings) add("Business Settings")
+                }
+                "Formatted: ${parts.joinToString(", ")}"
+            }
+            statusMessageFlow.value = if (syncResult?.success == true) {
+                "$baseMsg · Synced"
+            } else {
+                baseMsg
+            }
         }
     }
 

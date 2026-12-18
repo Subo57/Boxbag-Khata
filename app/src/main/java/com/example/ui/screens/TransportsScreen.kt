@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -47,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,8 +57,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -65,12 +70,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.BusinessProfile
 import com.example.data.model.MovementType
+import com.example.data.model.SavedTransporter
 import com.example.data.model.StockEntry
 import com.example.data.model.TransporterMonthlySummary
 import com.example.data.model.TransporterSummary
 import com.example.data.model.YearMonthKey
 import com.example.data.repository.KhataRepository
 import com.example.ui.KhataUiState
+import com.example.ui.components.AutocompleteSuggestion
+import com.example.ui.components.SearchSuggestionsDropdown
 import com.example.ui.components.StockEntryCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalKhataColors
@@ -83,21 +91,35 @@ fun TransportsScreen(
     onQuickAddForTransporter: (String, MovementType) -> Unit,
     onEntryClick: (StockEntry) -> Unit,
     onShareTransporterMonthlyReport: (String, TransporterMonthlySummary, List<StockEntry>) -> Unit,
+    onOpenImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var selectedMonth by remember { mutableStateOf(YearMonthKey.current()) }
+
     val activeTransporter = remember(selectedTransporterName, uiState.transporters) {
         selectedTransporterName?.let { target ->
             uiState.transporters.firstOrNull { it.transportName.equals(target, ignoreCase = true) }
         }
     }
 
+    LaunchedEffect(selectedTransporterName, activeTransporter) {
+        if (selectedTransporterName != null && activeTransporter == null) {
+            onSelectTransporter(null)
+        }
+    }
+
     if (activeTransporter != null) {
         BackHandler { onSelectTransporter(null) }
+        val allTransporterEntries = remember(uiState.entries, activeTransporter.transportName) {
+            uiState.entries.filter {
+                it.transportName.trim().equals(activeTransporter.transportName.trim(), ignoreCase = true)
+            }
+        }
         TransporterDetailView(
             transporter = activeTransporter,
-            allTransporterEntries = uiState.entries.filter {
-                it.transportName.trim().equals(activeTransporter.transportName.trim(), ignoreCase = true)
-            },
+            allTransporterEntries = allTransporterEntries,
+            selectedMonth = selectedMonth,
+            onMonthChange = { selectedMonth = it },
             profile = uiState.profile,
             onBack = { onSelectTransporter(null) },
             onQuickAdd = { type -> onQuickAddForTransporter(activeTransporter.transportName, type) },
@@ -111,8 +133,12 @@ fun TransportsScreen(
         TransportsListView(
             allEntries = uiState.entries,
             allTransporters = uiState.transporters,
+            rememberedTransporters = uiState.rememberedTransporters,
+            selectedMonth = selectedMonth,
+            onMonthChange = { selectedMonth = it },
             profile = uiState.profile,
             onTransporterClick = { onSelectTransporter(it.transportName) },
+            onOpenImport = onOpenImport,
             modifier = modifier
         )
     }
@@ -122,13 +148,37 @@ fun TransportsScreen(
 private fun TransportsListView(
     allEntries: List<StockEntry>,
     allTransporters: List<TransporterSummary>,
+    rememberedTransporters: List<SavedTransporter>,
+    selectedMonth: YearMonthKey,
+    onMonthChange: (YearMonthKey) -> Unit,
     profile: BusinessProfile,
     onTransporterClick: (TransporterSummary) -> Unit,
+    onOpenImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var searchText by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
     var filterByMonth by remember { mutableStateOf(true) }
-    var selectedMonth by remember { mutableStateOf(YearMonthKey.current()) }
+    val focusManager = LocalFocusManager.current
+
+    val transporterSuggestions = remember(searchText, rememberedTransporters) {
+        if (searchText.isBlank()) {
+            emptyList()
+        } else {
+            KhataRepository.searchTransporters(
+                transporters = rememberedTransporters,
+                query = searchText,
+                limit = 6,
+                excludeExactMatch = true
+            ).map { transporter ->
+                AutocompleteSuggestion(
+                    title = transporter.displayName,
+                    badge = "Transport",
+                    isTransporter = true
+                )
+            }
+        }
+    }
 
     val displayedTransporters = remember(allEntries, allTransporters, filterByMonth, selectedMonth, searchText) {
         val baseList = if (!filterByMonth) {
@@ -159,6 +209,9 @@ private fun TransportsListView(
 
     val totalBoxesInView = remember(displayedTransporters) { displayedTransporters.sumOf { it.totalBoxes } }
     val totalBagsInView = remember(displayedTransporters) { displayedTransporters.sumOf { it.totalBags } }
+    val periodLabel = remember(filterByMonth, selectedMonth) {
+        if (filterByMonth) selectedMonth.formatLabel() else "All Time"
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -172,17 +225,38 @@ private fun TransportsListView(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column {
-                    Text(
-                        text = "Monthly Transport Totals",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Monthly ${profile.boxLabel.lowercase()} & ${profile.bagLabel.lowercase()} handled by every specific transporter",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Monthly Transport Totals",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Monthly ${profile.boxLabel.lowercase()} & ${profile.bagLabel.lowercase()} handled by every specific transporter",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenImport,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.testTag("transports_import_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.UploadFile,
+                            contentDescription = "Import transports",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Import")
+                    }
                 }
             }
 
@@ -231,7 +305,7 @@ private fun TransportsListView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
-                                    onClick = { selectedMonth = selectedMonth.previous() },
+                                    onClick = { onMonthChange(selectedMonth.previous()) },
                                     modifier = Modifier.testTag("transports_prev_month")
                                 ) {
                                     Icon(
@@ -255,7 +329,7 @@ private fun TransportsListView(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { selectedMonth = selectedMonth.next() },
+                                    onClick = { onMonthChange(selectedMonth.next()) },
                                     modifier = Modifier.testTag("transports_next_month")
                                 ) {
                                     Icon(
@@ -270,24 +344,37 @@ private fun TransportsListView(
             }
 
             item {
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    placeholder = { Text("Search transporter name...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
-                    trailingIcon = {
-                        if (searchText.isNotEmpty()) {
-                            IconButton(onClick = { searchText = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = searchText,
+                        onValueChange = { searchText = it },
+                        placeholder = { Text("Search transporter name...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
+                        trailingIcon = {
+                            if (searchText.isNotEmpty()) {
+                                IconButton(onClick = { searchText = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                }
                             }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused }
+                            .testTag("transport_search_input")
+                    )
+                    SearchSuggestionsDropdown(
+                        visible = searchFocused && searchText.isNotBlank(),
+                        query = searchText,
+                        suggestions = transporterSuggestions,
+                        onSelect = { selected ->
+                            searchText = selected.title
+                            searchFocused = false
+                            focusManager.clearFocus()
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("transport_search_input")
-                )
+                    )
+                }
             }
 
             if (displayedTransporters.isEmpty()) {
@@ -328,10 +415,14 @@ private fun TransportsListView(
                     }
                 }
             } else {
-                items(displayedTransporters, key = { it.transportName.lowercase() }) { transporter ->
+                items(
+                    items = displayedTransporters,
+                    key = { it.transportName.lowercase() },
+                    contentType = { "transporter_card" }
+                ) { transporter ->
                     TransporterSummaryCard(
                         transporter = transporter,
-                        periodLabel = if (filterByMonth) selectedMonth.formatLabel() else "All Time",
+                        periodLabel = periodLabel,
                         profile = profile,
                         onClick = { onTransporterClick(transporter) }
                     )
@@ -352,124 +443,119 @@ private fun TransporterSummaryCard(
 ) {
     val khataColors = LocalKhataColors.current
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
+            .padding(14.dp)
             .testTag("transporter_card_${transporter.transportName}")
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LocalShipping,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = transporter.transportName,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$periodLabel · ${transporter.entryCount} slips · ${transporter.partyCount} parties",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "View monthly transport statement",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Default.LocalShipping,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = transporter.transportName,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$periodLabel · ${transporter.entryCount} slips · ${transporter.partyCount} parties",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = "View monthly transport statement",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(khataColors.boxContainer.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "TOTAL ${profile.boxLabel.uppercase()}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = khataColors.boxAccent
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${transporter.totalBoxes}",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "OUT ${transporter.boxesOut} · IN ${transporter.boxesIn}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .background(khataColors.bagContainer.copy(alpha = 0.75f), RoundedCornerShape(12.dp))
+                    .padding(10.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = khataColors.boxContainer.copy(alpha = 0.75f),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            text = "TOTAL ${profile.boxLabel.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = khataColors.boxAccent
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${transporter.totalBoxes}",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "OUT ${transporter.boxesOut} · IN ${transporter.boxesIn}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = khataColors.bagContainer.copy(alpha = 0.75f),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            text = "TOTAL ${profile.bagLabel.uppercase()}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = khataColors.bagAccent
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${transporter.totalBags}",
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "OUT ${transporter.bagsOut} · IN ${transporter.bagsIn}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                Text(
+                    text = "TOTAL ${profile.bagLabel.uppercase()}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = khataColors.bagAccent
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "${transporter.totalBags}",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "OUT ${transporter.bagsOut} · IN ${transporter.bagsIn}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -479,6 +565,8 @@ private fun TransporterSummaryCard(
 private fun TransporterDetailView(
     transporter: TransporterSummary,
     allTransporterEntries: List<StockEntry>,
+    selectedMonth: YearMonthKey,
+    onMonthChange: (YearMonthKey) -> Unit,
     profile: BusinessProfile,
     onBack: () -> Unit,
     onQuickAdd: (MovementType) -> Unit,
@@ -490,10 +578,6 @@ private fun TransporterDetailView(
 
     val monthlyBreakdowns = remember(allTransporterEntries, transporter.transportName) {
         KhataRepository.computeTransporterMonthlySummaries(allTransporterEntries, transporter.transportName)
-    }
-
-    var selectedMonth by remember(transporter.transportName) {
-        mutableStateOf(monthlyBreakdowns.firstOrNull()?.yearMonth ?: YearMonthKey.current())
     }
 
     val selectedSummary = remember(monthlyBreakdowns, selectedMonth) {
@@ -577,7 +661,7 @@ private fun TransporterDetailView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = { selectedMonth = selectedMonth.previous() },
+                                onClick = { onMonthChange(selectedMonth.previous()) },
                                 modifier = Modifier.testTag("transporter_detail_prev_month")
                             ) {
                                 Icon(
@@ -602,7 +686,7 @@ private fun TransporterDetailView(
                                 )
                             }
                             IconButton(
-                                onClick = { selectedMonth = selectedMonth.next() },
+                                onClick = { onMonthChange(selectedMonth.next()) },
                                 modifier = Modifier.testTag("transporter_detail_next_month")
                             ) {
                                 Icon(
@@ -784,7 +868,7 @@ private fun TransporterDetailView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { selectedMonth = monthRow.yearMonth }
+                            .clickable { onMonthChange(monthRow.yearMonth) }
                     ) {
                         Row(
                             modifier = Modifier
@@ -861,7 +945,11 @@ private fun TransporterDetailView(
                     }
                 }
             } else {
-                items(selectedMonthEntries, key = { it.id }) { entry ->
+                items(
+                    items = selectedMonthEntries,
+                    key = { it.id },
+                    contentType = { "entry_card" }
+                ) { entry ->
                     StockEntryCard(
                         entry = entry,
                         profile = profile,

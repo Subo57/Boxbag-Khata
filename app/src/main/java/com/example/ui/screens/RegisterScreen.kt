@@ -30,9 +30,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,9 +45,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.MovementType
 import com.example.data.model.StockEntry
+import com.example.data.repository.KhataRepository
 import com.example.ui.DateRangeFilter
 import com.example.ui.KhataUiState
 import com.example.ui.MovementFilter
+import com.example.ui.components.AutocompleteSuggestion
+import com.example.ui.components.SearchSuggestionsDropdown
 import com.example.ui.components.StockEntryCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalKhataColors
@@ -57,6 +65,49 @@ fun RegisterScreen(
     modifier: Modifier = Modifier
 ) {
     val khataColors = LocalKhataColors.current
+    val focusManager = LocalFocusManager.current
+    var searchFocused by remember { mutableStateOf(false) }
+
+    val searchSuggestions = remember(
+        uiState.searchQuery,
+        uiState.rememberedParties,
+        uiState.rememberedTransporters
+    ) {
+        if (uiState.searchQuery.isBlank()) {
+            emptyList()
+        } else {
+            val partyMatches = KhataRepository.searchParties(
+                parties = uiState.rememberedParties,
+                query = uiState.searchQuery,
+                limit = 4,
+                excludeExactMatch = true
+            ).map { party ->
+                AutocompleteSuggestion(
+                    title = party.displayName,
+                    subtitle = listOfNotNull(
+                        party.city.takeIf { it.isNotBlank() },
+                        party.phone.takeIf { it.isNotBlank() }
+                    ).joinToString(" · "),
+                    badge = "Party",
+                    isTransporter = false
+                )
+            }
+            val transporterMatches = KhataRepository.searchTransporters(
+                transporters = uiState.rememberedTransporters,
+                query = uiState.searchQuery,
+                limit = 4,
+                excludeExactMatch = true
+            ).map { transporter ->
+                AutocompleteSuggestion(
+                    title = transporter.displayName,
+                    badge = "Transport",
+                    isTransporter = true
+                )
+            }
+            partyMatches + transporterMatches
+        }
+    }
+
     val filteredTotals = remember(uiState.filteredEntries) {
         var bIn = 0
         var bOut = 0
@@ -100,26 +151,39 @@ fun RegisterScreen(
                 }
             }
 
-            // Search Field
+            // Search Field with live remembered Party & Transporter autocomplete
             item {
-                OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = { Text("Search party, vehicle no, LR no, notes...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
-                    trailingIcon = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = { Text("Search party, transporter, vehicle, LR no...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
+                        trailingIcon = {
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { onSearchChange("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                }
                             }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused }
+                            .testTag("register_search_input")
+                    )
+                    SearchSuggestionsDropdown(
+                        visible = searchFocused && uiState.searchQuery.isNotBlank(),
+                        query = uiState.searchQuery,
+                        suggestions = searchSuggestions,
+                        onSelect = { selected ->
+                            onSearchChange(selected.title)
+                            searchFocused = false
+                            focusManager.clearFocus()
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("register_search_input")
-                )
+                    )
+                }
             }
 
             // Filter Chips Row (Movement + Date)
@@ -247,7 +311,11 @@ fun RegisterScreen(
                     }
                 }
             } else {
-                items(uiState.filteredEntries, key = { it.id }) { entry ->
+                items(
+                    items = uiState.filteredEntries,
+                    key = { it.id },
+                    contentType = { "entry_card" }
+                ) { entry ->
                     StockEntryCard(
                         entry = entry,
                         profile = uiState.profile,

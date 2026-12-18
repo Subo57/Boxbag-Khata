@@ -18,4 +18,6 @@
     <string name="cd_edit">Edit entry</string>
     <string name="cd_share">Share transport slip</string>
     <string name="cd_sync_folder">Sync to device folder</string>
+    <string name="splash_loading">Loading your offline register…</string>
+    <string name="splash_tagline">100% Offline · Boxes &amp; Bags Transport Ledger</string>
 </resources>

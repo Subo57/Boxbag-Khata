@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,22 +31,27 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -58,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.BusinessProfile
+import com.example.data.model.KhataEntryMode
 import com.example.data.model.MovementType
 import com.example.data.model.StockEntry
 import com.example.data.model.StoreTotals
@@ -75,10 +83,13 @@ fun DashboardScreen(
     onOpenTransports: () -> Unit,
     onOpenParties: () -> Unit,
     onOpenStorage: () -> Unit,
+    onOpenReset: () -> Unit,
+    onEntryModeChange: (KhataEntryMode) -> Unit,
+    onOpenImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val khataColors = LocalKhataColors.current
-    val recentEntries = uiState.entries.take(8)
+    val recentEntries = remember(uiState.entries) { uiState.entries.take(8) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -108,6 +119,15 @@ fun DashboardScreen(
                     profile = uiState.profile,
                     onOpenMonthlyTransports = onOpenTransports,
                     onOpenMonthlyParties = onOpenParties
+                )
+            }
+
+            // Register Mode Selector: Transports Only vs Transports + Billing Parties
+            item {
+                EntryModeSelectorCard(
+                    currentMode = uiState.profile.entryMode,
+                    onModeSelected = onEntryModeChange,
+                    onOpenImport = onOpenImport
                 )
             }
 
@@ -176,12 +196,49 @@ fun DashboardScreen(
                 )
             }
 
-            // Today's Movement Summary Strip
+            // Today's Movement Summary Header + Single Reset Button (Daily / Weekly / Monthly / Yearly)
             item {
-                TodaySummaryRow(
-                    totals = uiState.totals,
-                    profile = uiState.profile
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Today's Summary",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        OutlinedButton(
+                            onClick = onOpenReset,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("reset_period_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.RestartAlt,
+                                contentDescription = "Reset options",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+
+                    TodaySummaryRow(
+                        totals = uiState.totals,
+                        profile = uiState.profile
+                    )
+                }
             }
 
             // Recent Movements Header
@@ -222,7 +279,11 @@ fun DashboardScreen(
                     )
                 }
             } else {
-                items(recentEntries, key = { it.id }) { entry ->
+                items(
+                    items = recentEntries,
+                    key = { it.id },
+                    contentType = { "entry_card" }
+                ) { entry ->
                     StockEntryCard(
                         entry = entry,
                         profile = uiState.profile,
@@ -319,13 +380,15 @@ private fun StoreMovementOverviewCard(
                     colors = listOf(khataColors.heroStart, khataColors.heroEnd)
                 )
             )
-            .drawBehind {
+            .drawWithCache {
                 val lineColor = Color.White.copy(alpha = 0.05f)
                 val step = 28.dp.toPx()
-                var y = step
-                while (y < size.height) {
-                    drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
-                    y += step
+                onDrawBehind {
+                    var y = step
+                    while (y < size.height) {
+                        drawLine(lineColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                        y += step
+                    }
                 }
             }
             .padding(20.dp)
@@ -344,30 +407,32 @@ private fun StoreMovementOverviewCard(
                     ),
                     color = Color.White.copy(alpha = 0.75f)
                 )
-                Surface(
-                    color = Color.White.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onOpenMonthlyParties)
-                        .testTag("hero_parties_chip")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                if (profile.entryMode == KhataEntryMode.TRANSPORTS_WITH_PARTIES) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenMonthlyParties)
+                            .testTag("hero_parties_chip")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.People,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${totals.uniqueParties} Parties",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.People,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${totals.uniqueParties} Parties",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -438,33 +503,35 @@ private fun StoreMovementOverviewCard(
                     }
                 }
 
-                Surface(
-                    color = Color.White.copy(alpha = 0.13f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onOpenMonthlyParties)
-                        .testTag("dashboard_monthly_party_totals_cta")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                if (profile.entryMode == KhataEntryMode.TRANSPORTS_WITH_PARTIES) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.13f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenMonthlyParties)
+                            .testTag("dashboard_monthly_party_totals_cta")
                     ) {
-                        Text(
-                            text = "Party Totals",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color(0xFF69E6C0),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "Open monthly party totals",
-                            tint = Color(0xFF69E6C0),
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Party Totals",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color(0xFF69E6C0),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Open monthly party totals",
+                                tint = Color(0xFF69E6C0),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -483,12 +550,11 @@ private fun MovementDirectionTile(
     accentTint: Color,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        color = Color.White.copy(alpha = 0.09f),
-        shape = RoundedCornerShape(16.dp),
+    Column(
         modifier = modifier
+            .background(Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+            .padding(14.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = icon,
@@ -572,7 +638,6 @@ private fun MovementDirectionTile(
             }
         }
     }
-}
 
 @Composable
 private fun DeviceFolderStatusCard(
@@ -655,56 +720,54 @@ private fun TodaySummaryRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.weight(1f)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                .padding(14.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "TODAY IN",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = khataColors.stockIn
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "${totals.todayBoxesIn} ${profile.boxLabel}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "${totals.todayBagsIn} ${profile.bagLabel}",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = "TODAY IN",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = khataColors.stockIn
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${totals.todayBoxesIn} ${profile.boxLabel}",
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "${totals.todayBagsIn} ${profile.bagLabel}",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.weight(1f)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                .padding(14.dp)
         ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "TODAY OUT",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = khataColors.stockOut
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "${totals.todayBoxesOut} ${profile.boxLabel}",
-                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "${totals.todayBagsOut} ${profile.bagLabel}",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Text(
+                text = "TODAY OUT",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = khataColors.stockOut
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${totals.todayBoxesOut} ${profile.boxLabel}",
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "${totals.todayBagsOut} ${profile.bagLabel}",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -741,7 +804,11 @@ private fun EmptyStoreWelcomeCard(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Log ${profile.boxLabel.lowercase()} and ${profile.bagLabel.lowercase()} moving IN or OUT with customer name and transport details. Works 100% without internet.",
+                text = if (profile.entryMode == KhataEntryMode.TRANSPORTS_ONLY) {
+                    "Log ${profile.boxLabel.lowercase()} and ${profile.bagLabel.lowercase()} moving IN or OUT directly by transporter name. Works 100% without internet."
+                } else {
+                    "Log ${profile.boxLabel.lowercase()} and ${profile.bagLabel.lowercase()} moving IN or OUT with customer name and transport details. Works 100% without internet."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -757,6 +824,120 @@ private fun EmptyStoreWelcomeCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Record First Stock IN Entry")
             }
+        }
+    }
+}
+
+@Composable
+private fun EntryModeSelectorCard(
+    currentMode: KhataEntryMode,
+    onModeSelected: (KhataEntryMode) -> Unit,
+    onOpenImport: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Register Mode",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                TextButton(
+                    onClick = onOpenImport,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("dashboard_import_names_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.UploadFile,
+                        contentDescription = "Import transports or parties",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Import Names")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ModeOptionPill(
+                    selected = currentMode == KhataEntryMode.TRANSPORTS_ONLY,
+                    label = "Transports Only",
+                    icon = Icons.Default.LocalShipping,
+                    onClick = { onModeSelected(KhataEntryMode.TRANSPORTS_ONLY) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dashboard_mode_transports_only")
+                )
+                ModeOptionPill(
+                    selected = currentMode == KhataEntryMode.TRANSPORTS_WITH_PARTIES,
+                    label = "Transports + Parties",
+                    icon = Icons.Default.People,
+                    onClick = { onModeSelected(KhataEntryMode.TRANSPORTS_WITH_PARTIES) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dashboard_mode_transports_parties")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeOptionPill(
+    selected: Boolean,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

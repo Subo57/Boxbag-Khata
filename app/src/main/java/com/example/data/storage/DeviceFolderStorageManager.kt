@@ -4,10 +4,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import com.example.data.model.BusinessProfile
 import com.example.data.model.MovementType
 import com.example.data.model.PartyMonthlySummary
 import com.example.data.model.PartySummary
+import com.example.data.model.SavedParty
+import com.example.data.model.SavedTransporter
 import com.example.data.model.StockEntry
 import com.example.data.model.TransporterMonthlySummary
 import com.example.data.model.YearMonthKey
@@ -23,6 +26,8 @@ import java.util.Locale
 
 data class BackupPayload(
     val entries: List<StockEntry>,
+    val savedParties: List<SavedParty> = emptyList(),
+    val savedTransporters: List<SavedTransporter> = emptyList(),
     val storeName: String?,
     val businessType: String?,
     val city: String?,
@@ -60,7 +65,7 @@ class DeviceFolderStorageManager(private val context: Context) {
 
     fun hasPersistedPermission(treeUriString: String): Boolean {
         if (treeUriString.isBlank()) return false
-        val target = Uri.parse(treeUriString)
+        val target = treeUriString.toUri()
         return context.contentResolver.persistedUriPermissions.any { perm ->
             perm.uri == target && perm.isReadPermission && perm.isWritePermission
         }
@@ -91,13 +96,15 @@ class DeviceFolderStorageManager(private val context: Context) {
         treeUri: Uri,
         entries: List<StockEntry>,
         parties: List<PartySummary>,
+        savedParties: List<SavedParty>,
+        savedTransporters: List<SavedTransporter>,
         profile: BusinessProfile
     ): FolderSyncResult = withContext(Dispatchers.IO) {
         try {
             val csvContent = buildLedgerCsv(entries, profile)
             val partyCsvContent = buildPartySummaryCsv(parties, profile)
             val transportMonthlyCsv = buildTransporterMonthlyCsv(entries, profile)
-            val jsonContent = buildBackupJson(entries, profile)
+            val jsonContent = buildBackupJson(entries, savedParties, savedTransporters, profile)
 
             writeTextToTreeFolder(treeUri, LEDGER_CSV_FILE, MIME_CSV, csvContent)
             writeTextToTreeFolder(treeUri, PARTY_SUMMARY_CSV_FILE, MIME_CSV, partyCsvContent)
@@ -125,7 +132,7 @@ class DeviceFolderStorageManager(private val context: Context) {
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val csv = buildLedgerCsv(entries, profile)
-            context.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+            openWritableStream(targetUri)?.use { out ->
                 out.write(csv.toByteArray(Charsets.UTF_8))
                 out.flush()
             } ?: error("Could not open selected file for writing")
@@ -136,11 +143,13 @@ class DeviceFolderStorageManager(private val context: Context) {
     suspend fun exportBackupJsonToUri(
         targetUri: Uri,
         entries: List<StockEntry>,
+        savedParties: List<SavedParty>,
+        savedTransporters: List<SavedTransporter>,
         profile: BusinessProfile
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val json = buildBackupJson(entries, profile)
-            context.contentResolver.openOutputStream(targetUri, "wt")?.use { out ->
+            val json = buildBackupJson(entries, savedParties, savedTransporters, profile)
+            openWritableStream(targetUri)?.use { out ->
                 out.write(json.toByteArray(Charsets.UTF_8))
                 out.flush()
             } ?: error("Could not open selected file for writing")
@@ -183,11 +192,18 @@ class DeviceFolderStorageManager(private val context: Context) {
                 ?: error("Could not create $fileName in selected folder")
         }
 
-        resolver.openOutputStream(targetUri, "wt")?.use { out ->
+        openWritableStream(targetUri)?.use { out ->
             out.write(content.toByteArray(Charsets.UTF_8))
             out.flush()
         } ?: error("Could not write to $fileName")
     }
+
+    private fun openWritableStream(uri: Uri) =
+        try {
+            context.contentResolver.openOutputStream(uri, "wt")
+        } catch (_: Exception) {
+            context.contentResolver.openOutputStream(uri, "w")
+        }
 
     private fun findChildDocumentUri(treeUri: Uri, fileName: String): Uri? {
         val resolver = context.contentResolver
@@ -360,10 +376,15 @@ class DeviceFolderStorageManager(private val context: Context) {
         return sb.toString()
     }
 
-    fun buildBackupJson(entries: List<StockEntry>, profile: BusinessProfile): String {
+    fun buildBackupJson(
+        entries: List<StockEntry>,
+        savedParties: List<SavedParty> = emptyList(),
+        savedTransporters: List<SavedTransporter> = emptyList(),
+        profile: BusinessProfile
+    ): String {
         val root = JSONObject().apply {
             put("app", "BoxBag Khata")
-            put("version", 1)
+            put("version", 2)
             put("exportedAtMillis", System.currentTimeMillis())
             put(
                 "profile",
@@ -394,6 +415,30 @@ class DeviceFolderStorageManager(private val context: Context) {
                 )
             }
             put("entries", arr)
+
+            val partiesArr = JSONArray()
+            savedParties.forEach { p ->
+                partiesArr.put(
+                    JSONObject().apply {
+                        put("displayName", p.displayName)
+                        put("phone", p.phone)
+                        put("city", p.city)
+                        put("lastUsedMillis", p.lastUsedMillis)
+                    }
+                )
+            }
+            put("savedParties", partiesArr)
+
+            val transportersArr = JSONArray()
+            savedTransporters.forEach { t ->
+                transportersArr.put(
+                    JSONObject().apply {
+                        put("displayName", t.displayName)
+                        put("lastUsedMillis", t.lastUsedMillis)
+                    }
+                )
+            }
+            put("savedTransporters", transportersArr)
         }
         return root.toString(2)
     }
@@ -406,7 +451,8 @@ class DeviceFolderStorageManager(private val context: Context) {
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             val customer = obj.optString("customerName").trim()
-            if (customer.isEmpty()) continue
+            val transport = obj.optString("transportName", "").trim()
+            if (customer.isEmpty() && transport.isEmpty()) continue
             list.add(
                 StockEntry(
                     id = 0L,
@@ -424,8 +470,45 @@ class DeviceFolderStorageManager(private val context: Context) {
                 )
             )
         }
+
+        val savedParties = mutableListOf<SavedParty>()
+        root.optJSONArray("savedParties")?.let { pArr ->
+            for (i in 0 until pArr.length()) {
+                val obj = pArr.getJSONObject(i)
+                val name = obj.optString("displayName").trim()
+                if (name.isNotEmpty()) {
+                    savedParties.add(
+                        SavedParty.create(
+                            name = name,
+                            phone = obj.optString("phone", ""),
+                            city = obj.optString("city", ""),
+                            lastUsedMillis = obj.optLong("lastUsedMillis", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }
+
+        val savedTransporters = mutableListOf<SavedTransporter>()
+        root.optJSONArray("savedTransporters")?.let { tArr ->
+            for (i in 0 until tArr.length()) {
+                val obj = tArr.getJSONObject(i)
+                val name = obj.optString("displayName").trim()
+                if (name.isNotEmpty()) {
+                    savedTransporters.add(
+                        SavedTransporter.create(
+                            name = name,
+                            lastUsedMillis = obj.optLong("lastUsedMillis", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }
+
         return BackupPayload(
             entries = list,
+            savedParties = savedParties,
+            savedTransporters = savedTransporters,
             storeName = profileObj?.optString("storeName")?.takeIf { it.isNotBlank() },
             businessType = profileObj?.optString("businessType")?.takeIf { it.isNotBlank() },
             city = profileObj?.optString("city"),
@@ -443,7 +526,11 @@ class DeviceFolderStorageManager(private val context: Context) {
             appendLine("Transport Slip: $direction")
             appendLine("Date: ${fmt.format(Date(entry.timestampMillis))}")
             appendLine("--------------------------------")
-            appendLine("Party: ${entry.customerName}")
+            if (entry.customerName.isNotBlank()) {
+                appendLine("Party: ${entry.customerName}")
+            } else {
+                appendLine("Mode: Transport Only")
+            }
             if (entry.customerPhone.isNotBlank()) appendLine("Phone: ${entry.customerPhone}")
             if (entry.customerCity.isNotBlank()) appendLine("City: ${entry.customerCity}")
             appendLine("${profile.boxLabel}: ${entry.boxCount}")
@@ -517,7 +604,8 @@ class DeviceFolderStorageManager(private val context: Context) {
                 appendLine("Party-wise / Date-wise Slips:")
                 sorted.forEach { e ->
                     val lrPart = if (e.lrNumber.isNotBlank()) " [LR ${e.lrNumber}]" else ""
-                    appendLine("• ${dayFmt.format(Date(e.timestampMillis))} (${e.movementType}) ${e.customerName}: ${e.boxCount} ${profile.boxLabel}, ${e.bagCount} ${profile.bagLabel}$lrPart")
+                    val partyPart = e.customerName.trim().ifBlank { "Direct Transport" }
+                    appendLine("• ${dayFmt.format(Date(e.timestampMillis))} (${e.movementType}) $partyPart: ${e.boxCount} ${profile.boxLabel}, ${e.bagCount} ${profile.bagLabel}$lrPart")
                 }
             }
             appendLine("--------------------------------")

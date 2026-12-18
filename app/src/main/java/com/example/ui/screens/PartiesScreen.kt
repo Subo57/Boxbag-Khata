@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.PeopleOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -46,6 +48,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,8 +56,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,12 +71,15 @@ import com.example.data.model.BusinessProfile
 import com.example.data.model.MovementType
 import com.example.data.model.PartyMonthlySummary
 import com.example.data.model.PartySummary
+import com.example.data.model.SavedParty
 import com.example.data.model.StockEntry
 import com.example.data.model.YearMonthKey
 import com.example.data.repository.KhataRepository
 import com.example.ui.KhataUiState
+import com.example.ui.components.AutocompleteSuggestion
 import com.example.ui.components.KhataDateFormatter
 import com.example.ui.components.PartyAvatar
+import com.example.ui.components.SearchSuggestionsDropdown
 import com.example.ui.components.StockEntryCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalKhataColors
@@ -84,21 +92,35 @@ fun PartiesScreen(
     onQuickAddForParty: (PartySummary, MovementType) -> Unit,
     onEntryClick: (StockEntry) -> Unit,
     onShareMonthlyReport: (String, PartyMonthlySummary, List<StockEntry>) -> Unit,
+    onOpenImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var selectedMonth by remember { mutableStateOf(YearMonthKey.current()) }
+
     val activeParty = remember(selectedPartyName, uiState.parties) {
         selectedPartyName?.let { target ->
             uiState.parties.firstOrNull { it.customerName.equals(target, ignoreCase = true) }
         }
     }
 
+    LaunchedEffect(selectedPartyName, activeParty) {
+        if (selectedPartyName != null && activeParty == null) {
+            onSelectParty(null)
+        }
+    }
+
     if (activeParty != null) {
         BackHandler { onSelectParty(null) }
+        val allPartyEntries = remember(uiState.entries, activeParty.customerName) {
+            uiState.entries.filter {
+                it.customerName.trim().equals(activeParty.customerName.trim(), ignoreCase = true)
+            }
+        }
         PartyDetailView(
             party = activeParty,
-            allPartyEntries = uiState.entries.filter {
-                it.customerName.trim().equals(activeParty.customerName.trim(), ignoreCase = true)
-            },
+            allPartyEntries = allPartyEntries,
+            selectedMonth = selectedMonth,
+            onMonthChange = { selectedMonth = it },
             profile = uiState.profile,
             onBack = { onSelectParty(null) },
             onQuickAdd = { type -> onQuickAddForParty(activeParty, type) },
@@ -112,8 +134,12 @@ fun PartiesScreen(
         PartiesListView(
             allEntries = uiState.entries,
             allParties = uiState.parties,
+            rememberedParties = uiState.rememberedParties,
+            selectedMonth = selectedMonth,
+            onMonthChange = { selectedMonth = it },
             profile = uiState.profile,
             onPartyClick = { onSelectParty(it.customerName) },
+            onOpenImport = onOpenImport,
             modifier = modifier
         )
     }
@@ -123,13 +149,41 @@ fun PartiesScreen(
 private fun PartiesListView(
     allEntries: List<StockEntry>,
     allParties: List<PartySummary>,
+    rememberedParties: List<SavedParty>,
+    selectedMonth: YearMonthKey,
+    onMonthChange: (YearMonthKey) -> Unit,
     profile: BusinessProfile,
     onPartyClick: (PartySummary) -> Unit,
+    onOpenImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var searchText by remember { mutableStateOf("") }
+    var searchFocused by remember { mutableStateOf(false) }
     var filterByMonth by remember { mutableStateOf(true) }
-    var selectedMonth by remember { mutableStateOf(YearMonthKey.current()) }
+    val focusManager = LocalFocusManager.current
+
+    val partySuggestions = remember(searchText, rememberedParties) {
+        if (searchText.isBlank()) {
+            emptyList()
+        } else {
+            KhataRepository.searchParties(
+                parties = rememberedParties,
+                query = searchText,
+                limit = 6,
+                excludeExactMatch = true
+            ).map { party ->
+                AutocompleteSuggestion(
+                    title = party.displayName,
+                    subtitle = listOfNotNull(
+                        party.city.takeIf { it.isNotBlank() },
+                        party.phone.takeIf { it.isNotBlank() }
+                    ).joinToString(" · "),
+                    badge = "Party",
+                    isTransporter = false
+                )
+            }
+        }
+    }
 
     val displayedParties = remember(allEntries, allParties, filterByMonth, selectedMonth, searchText) {
         val baseList = if (!filterByMonth) {
@@ -162,6 +216,9 @@ private fun PartiesListView(
 
     val totalBoxesGivenInView = remember(displayedParties) { displayedParties.sumOf { it.boxesOut } }
     val totalBagsGivenInView = remember(displayedParties) { displayedParties.sumOf { it.bagsOut } }
+    val periodLabel = remember(filterByMonth, selectedMonth) {
+        if (filterByMonth) selectedMonth.formatLabel() else "All Time"
+    }
     val khataColors = LocalKhataColors.current
 
     Box(
@@ -176,17 +233,38 @@ private fun PartiesListView(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Column {
-                    Text(
-                        text = "Party Monthly Totals",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Tap any party to view & share monthly ${profile.boxLabel.lowercase()} & ${profile.bagLabel.lowercase()} given",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Party Monthly Totals",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Tap any party to view & share monthly ${profile.boxLabel.lowercase()} & ${profile.bagLabel.lowercase()} given",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenImport,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.testTag("parties_import_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.UploadFile,
+                            contentDescription = "Import parties",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Import")
+                    }
                 }
             }
 
@@ -235,7 +313,7 @@ private fun PartiesListView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
-                                    onClick = { selectedMonth = selectedMonth.previous() },
+                                    onClick = { onMonthChange(selectedMonth.previous()) },
                                     modifier = Modifier.testTag("parties_prev_month")
                                 ) {
                                     Icon(
@@ -259,7 +337,7 @@ private fun PartiesListView(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { selectedMonth = selectedMonth.next() },
+                                    onClick = { onMonthChange(selectedMonth.next()) },
                                     modifier = Modifier.testTag("parties_next_month")
                                 ) {
                                     Icon(
@@ -274,24 +352,37 @@ private fun PartiesListView(
             }
 
             item {
-                OutlinedTextField(
-                    value = searchText,
-                    onValueChange = { searchText = it },
-                    placeholder = { Text("Search party name, city, or phone...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
-                    trailingIcon = {
-                        if (searchText.isNotEmpty()) {
-                            IconButton(onClick = { searchText = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = searchText,
+                        onValueChange = { searchText = it },
+                        placeholder = { Text("Search party name, city, or phone...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search)) },
+                        trailingIcon = {
+                            if (searchText.isNotEmpty()) {
+                                IconButton(onClick = { searchText = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.cd_clear_search))
+                                }
                             }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused }
+                            .testTag("party_search_input")
+                    )
+                    SearchSuggestionsDropdown(
+                        visible = searchFocused && searchText.isNotBlank(),
+                        query = searchText,
+                        suggestions = partySuggestions,
+                        onSelect = { selected ->
+                            searchText = selected.title
+                            searchFocused = false
+                            focusManager.clearFocus()
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("party_search_input")
-                )
+                    )
+                }
             }
 
             if (displayedParties.isEmpty()) {
@@ -332,10 +423,14 @@ private fun PartiesListView(
                     }
                 }
             } else {
-                items(displayedParties, key = { it.customerName.lowercase() }) { party ->
+                items(
+                    items = displayedParties,
+                    key = { it.customerName.lowercase() },
+                    contentType = { "party_card" }
+                ) { party ->
                     PartySummaryCard(
                         party = party,
-                        periodLabel = if (filterByMonth) selectedMonth.formatLabel() else "All Time",
+                        periodLabel = periodLabel,
                         profile = profile,
                         onClick = { onPartyClick(party) }
                     )
@@ -356,80 +451,77 @@ private fun PartySummaryCard(
 ) {
     val khataColors = LocalKhataColors.current
 
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
+            .padding(14.dp)
             .testTag("party_card_${party.customerName}")
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PartyAvatar(name = party.customerName)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = party.customerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append("$periodLabel · ${party.entryCount} slips")
-                            if (party.customerCity.isNotBlank()) append(" · ${party.customerCity}")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "View monthly details",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PartyAvatar(name = party.customerName)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = party.customerName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append("$periodLabel · ${party.entryCount} slips")
+                        if (party.customerCity.isNotBlank()) append(" · ${party.customerCity}")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = "View monthly details",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PartyDirectionBox(
-                    title = "GIVEN (OUT)",
-                    boxLabel = profile.boxLabel,
-                    bagLabel = profile.bagLabel,
-                    boxCount = party.boxesOut,
-                    bagCount = party.bagsOut,
-                    accentColor = khataColors.stockOut,
-                    containerColor = khataColors.stockOutContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.weight(1f)
-                )
-                PartyDirectionBox(
-                    title = "RECEIVED (IN)",
-                    boxLabel = profile.boxLabel,
-                    bagLabel = profile.bagLabel,
-                    boxCount = party.boxesIn,
-                    bagCount = party.bagsIn,
-                    accentColor = khataColors.stockIn,
-                    containerColor = khataColors.stockInContainer.copy(alpha = 0.65f),
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PartyDirectionBox(
+                title = "GIVEN (OUT)",
+                boxLabel = profile.boxLabel,
+                bagLabel = profile.bagLabel,
+                boxCount = party.boxesOut,
+                bagCount = party.bagsOut,
+                accentColor = khataColors.stockOut,
+                containerColor = khataColors.stockOutContainer.copy(alpha = 0.7f),
+                modifier = Modifier.weight(1f)
+            )
+            PartyDirectionBox(
+                title = "RECEIVED (IN)",
+                boxLabel = profile.boxLabel,
+                bagLabel = profile.bagLabel,
+                boxCount = party.boxesIn,
+                bagCount = party.bagsIn,
+                accentColor = khataColors.stockIn,
+                containerColor = khataColors.stockInContainer.copy(alpha = 0.65f),
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -445,29 +537,27 @@ private fun PartyDirectionBox(
     containerColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
+    Column(
         modifier = modifier
+            .background(containerColor, RoundedCornerShape(12.dp))
+            .padding(10.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = accentColor
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "$boxCount $boxLabel · $bagCount $bagLabel",
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = accentColor
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "$boxCount $boxLabel · $bagCount $bagLabel",
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.Bold
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -475,6 +565,8 @@ private fun PartyDirectionBox(
 private fun PartyDetailView(
     party: PartySummary,
     allPartyEntries: List<StockEntry>,
+    selectedMonth: YearMonthKey,
+    onMonthChange: (YearMonthKey) -> Unit,
     profile: BusinessProfile,
     onBack: () -> Unit,
     onQuickAdd: (MovementType) -> Unit,
@@ -488,9 +580,6 @@ private fun PartyDetailView(
         KhataRepository.computePartyMonthlySummaries(allPartyEntries, party.customerName)
     }
 
-    var selectedMonth by remember(party.customerName) {
-        mutableStateOf(monthlyBreakdowns.firstOrNull()?.yearMonth ?: YearMonthKey.current())
-    }
     var showOnlyOutInHistory by remember { mutableStateOf(false) }
 
     val selectedMonthSummary = remember(monthlyBreakdowns, selectedMonth) {
@@ -581,7 +670,7 @@ private fun PartyDetailView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = { selectedMonth = selectedMonth.previous() },
+                                onClick = { onMonthChange(selectedMonth.previous()) },
                                 modifier = Modifier.testTag("party_detail_prev_month")
                             ) {
                                 Icon(
@@ -606,7 +695,7 @@ private fun PartyDetailView(
                                 )
                             }
                             IconButton(
-                                onClick = { selectedMonth = selectedMonth.next() },
+                                onClick = { onMonthChange(selectedMonth.next()) },
                                 modifier = Modifier.testTag("party_detail_next_month")
                             ) {
                                 Icon(
@@ -748,7 +837,7 @@ private fun PartyDetailView(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { selectedMonth = monthRow.yearMonth }
+                            .clickable { onMonthChange(monthRow.yearMonth) }
                             .testTag("month_row_${monthRow.yearMonth.year}_${monthRow.yearMonth.month}")
                     ) {
                         Row(
@@ -838,7 +927,11 @@ private fun PartyDetailView(
                     }
                 }
             } else {
-                items(displayedMonthEntries, key = { it.id }) { entry ->
+                items(
+                    items = displayedMonthEntries,
+                    key = { it.id },
+                    contentType = { "entry_card" }
+                ) { entry ->
                     StockEntryCard(
                         entry = entry,
                         profile = profile,
